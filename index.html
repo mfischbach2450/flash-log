@@ -40,6 +40,16 @@ h2 span{color:var(--soft);font-weight:400}
 .row{padding-block:9px;gap:12px}
 .row span{color:var(--act);font-size:15px}
 .row small{font-size:15px;overflow-wrap:anywhere}
+.seg{display:flex;gap:4px;padding:4px;border-radius:14px;background:light-dark(#f6e9e7,#2b151b);margin:8px 0}
+.seg button{flex:1;border-radius:11px;padding:0 4px;color:var(--soft);font-weight:600}
+.seg [aria-pressed=true]{background:light-dark(#fff,#4a2830);color:var(--ink)}
+main{scroll-margin-top:env(safe-area-inset-top)}
+.tot{display:grid;grid-template-columns:minmax(0,7.6em) minmax(0,1fr) 2em;gap:10px;align-items:center;width:100%;min-height:44px;padding:4px 6px;border-radius:10px;text-align:left}
+.tot i{display:block;height:14px;border-radius:0 4px 4px 0;background:light-dark(#c93a3e,#e5575a)}
+.tot b{text-align:right;font-variant-numeric:tabular-nums}
+.tot[aria-pressed=true]{background:light-dark(#f6e9e7,#3a1c24)}
+#types .tot{grid-template-columns:minmax(0,10.4em) minmax(0,1fr) 2em}
+#sum{margin:16px 0 8px;font-size:21px;font-weight:700;line-height:1.25}
 fieldset{border:0;padding:0;margin:16px 0 0}
 legend{padding:0;margin-bottom:10px;font-weight:600}
 #tags{display:flex;flex-wrap:wrap;gap:10px}
@@ -78,9 +88,22 @@ dialog h3{margin:0 0 10px;font-size:21px}
 <p class="sums"><span><b id="today">0</b>today</span><span><b id="week">0</b>last 7 days</span></p>
 </header>
 <main>
+<div class="seg"><button id="vlist" aria-pressed="true">History</button><button id="vtot" aria-pressed="false">Totals</button></div>
+<div id="history">
 <div class="bar"><button class="link" id="add">Add a missed one</button><button class="link" id="share">Send the log</button></div>
 <p id="empty">Nothing logged yet. Tap the big button when one starts.</p>
 <div id="list"></div>
+</div>
+<section id="totals" hidden>
+<div class="seg" id="unit"><button data-u="day" aria-pressed="true">By day</button><button data-u="week" aria-pressed="false">By week</button><button data-u="month" aria-pressed="false">By month</button></div>
+<p id="sum"></p>
+<small id="tip"></small>
+<div id="periods"></div>
+<button class="link" id="more">Show earlier</button>
+<h2 id="th"></h2>
+<small>One hot flash can count under more than one note.</small>
+<div id="types"></div>
+</section>
 <label class="set"><span>Log as soon as I open the app<small>No button needed. Opening again within 5 minutes won't log twice.</small></span><input type="checkbox" id="auto"></label>
 <small style="padding:0 4px">Your log is stored only on this phone. Deleting the app deletes it, so send yourself a copy now and then.</small>
 </main>
@@ -131,7 +154,50 @@ function render(){
     const h=document.createElement('h2'),n=document.createElement('span');
     h.textContent=name(new Date(g[0].t));n.textContent=g.length;h.append(n);
     return[h,...g.map(x=>{const b=document.createElement('button'),e=document.createElement('span');b.className='row';const l=document.createElement('div');l.textContent=clock(x.t);if(about(x)){const m=document.createElement('small');m.textContent=about(x);l.append(m)}e.textContent='Edit';b.append(l,e);b.onclick=()=>open(x);return b})]}));
+  totals();
 }
+// Totals: periods newest first, back to the first entry. Tapping one narrows the note counts to it.
+const SHOW={day:14,week:8,month:12};
+let unit='day',shown=SHOW.day,picked=null;
+const week0=(()=>{try{const l=new Intl.Locale(navigator.language);return(l.getWeekInfo?.()??l.weekInfo).firstDay%7}catch{return 0}})();
+const start=(t,k=0)=>{const d=new Date(t);d.setHours(0,0,0,0);
+  if(unit==='month')d.setMonth(d.getMonth()-k,1);
+  else d.setDate(d.getDate()-(unit==='week'?(d.getDay()-week0+7)%7+7*k:k));
+  return d};
+const short=d=>d.toLocaleDateString([],{month:'short',day:'numeric',...(d.getFullYear()!==new Date().getFullYear()&&{year:'2-digit'})});
+function label(d,k){
+  if(unit==='day')return k<2?['Today','Yesterday'][k]:d.toLocaleDateString([],{weekday:'short'})+', '+short(d);
+  if(unit==='week')return k<2?['This week','Last week'][k]:'Week of '+short(d);
+  return d.toLocaleDateString([],{month:'long',...(d.getFullYear()!==new Date().getFullYear()&&{year:'numeric'})});
+}
+function bar(tag,text,n,max){
+  const e=document.createElement(tag),l=document.createElement('span'),w=document.createElement('span'),i=document.createElement('i'),b=document.createElement('b');
+  e.className='tot';l.textContent=text;i.style.width=n?Math.max(n/max*100,3)+'%':'0';b.textContent=n;w.append(i);e.append(l,w,b);return e;
+}
+const times=n=>`${n} hot flash${n===1?'':'es'}`;
+function totals(){
+  const now=Date.now(),first=log.length?log[log.length-1].t:now,all=[];
+  for(let k=0;k<shown;k++){const d=start(now,k);if(k&&start(first)>d)break;all.push({d,k,key:+d,items:[]})}
+  const at=new Map(all.map(x=>[x.key,x]));
+  for(const x of log)at.get(+start(x.t))?.items.push(x);
+  if(!at.has(picked))picked=null;
+  const max=Math.max(1,...all.map(x=>x.items.length)),sel=picked===null?null:at.get(picked);
+  const items=sel?sel.items:all.flatMap(x=>x.items),span=all.length===1?label(all[0].d,0):`Last ${all.length} ${unit}s`,where=sel?label(sel.d,sel.k):span;
+  $('sum').textContent=`${where}: ${times(items.length)}`;
+  $('tip').textContent=sel?`Tap ${where} again to see every ${unit}.`:`Tap a ${unit} to see only its notes.`;
+  $('periods').replaceChildren(...all.map(x=>{const b=bar('button',label(x.d,x.k),x.items.length,max);b.setAttribute('aria-pressed',x.key===picked);b.onclick=()=>{picked=x.key===picked?null:x.key;totals()};return b}));
+  $('more').hidden=start(first)>=all[all.length-1].d;
+  const count=f=>items.filter(f).length,old=[...new Set(items.flatMap(x=>x.tags))].filter(t=>!TAGS.includes(t));
+  const types=[...TAGS,...old].map(t=>[t,count(x=>x.tags.includes(t))]).sort((a,b)=>b[1]-a[1]);
+  types.push(['Typed a note',count(x=>x.note)],['No notes',count(x=>!about(x))]);
+  const top=Math.max(1,...types.map(x=>x[1]));
+  $('th').textContent=`What was going on: ${where}`;
+  $('types').replaceChildren(...types.map(([t,n])=>bar('div',t,n,top)));
+}
+function view(tot){$('history').hidden=tot;$('totals').hidden=!tot;$('vtot').setAttribute('aria-pressed',tot);$('vlist').setAttribute('aria-pressed',!tot);if(tot)document.querySelector('main').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'})}
+$('vlist').onclick=()=>view(false);$('vtot').onclick=()=>view(true);
+$('unit').onclick=e=>{const u=e.target.dataset.u;if(!u)return;unit=u;shown=SHOW[u];picked=null;for(const b of $('unit').children)b.setAttribute('aria-pressed',b===e.target);totals()};
+$('more').onclick=()=>{shown+=SHOW[unit];totals()};
 // The entry is saved first, then the notes sheet opens; each note saves as it is picked.
 function record(){const x={t:Date.now(),tags:[],note:''};if(commit([x,...log],'',false)){$('toast').hidden=true;open(x,true)}}
 $('log').onclick=()=>{const n=Date.now();if(n-lastTap<2000)return;lastTap=n;record()};
