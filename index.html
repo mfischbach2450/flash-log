@@ -37,7 +37,19 @@ main{max-width:560px;margin:auto;padding:12px 20px calc(env(safe-area-inset-bott
 h2{font-size:17px;margin:20px 0 4px;display:flex;justify-content:space-between}
 h2 span{color:var(--soft);font-weight:400}
 .row{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:50px;border-top:1px solid var(--line);padding:0 4px;text-align:left;font-size:19px}
+.row{padding-block:9px;gap:12px}
 .row span{color:var(--act);font-size:15px}
+.row small{font-size:15px;overflow-wrap:anywhere}
+fieldset{border:0;padding:0;margin:16px 0 0}
+legend{padding:0;margin-bottom:10px;font-weight:600}
+#tags{display:flex;flex-wrap:wrap;gap:10px}
+#tags label{position:relative;display:flex;align-items:center;min-height:46px;padding:0 16px;border:2px solid var(--line);border-radius:23px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#tags input{position:absolute;inset:0;opacity:0;margin:0}
+#tags label:has(:checked){background:var(--act);border-color:var(--act);color:var(--bg);font-weight:600}
+#tags label:has(:focus-visible){outline:3px solid var(--act);outline-offset:2px}
+#note{width:100%;min-height:50px;margin-top:14px;border:1px solid var(--soft);border-radius:12px;padding:0 12px;background:transparent}
+#note::placeholder{color:var(--soft);opacity:1}
+#dt{outline:0}
 #empty{color:var(--soft);text-align:center;padding:24px 0}
 label.set{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:32px;padding:14px 4px;border-top:1px solid var(--line)}
 label.set input{width:26px;height:26px;flex:none;accent-color:var(--act)}
@@ -46,7 +58,7 @@ small{color:var(--soft);font-size:14px;display:block}
 #undo{font-weight:700;padding:0 14px;color:light-dark(#ffb1a8,#a51f2c)}
 dialog{border:0;border-radius:22px;background:var(--bg);color:var(--ink);width:min(92vw,400px);padding:22px}
 dialog::backdrop{background:#1a060bb0}
-dialog h3{margin:0 0 14px;font-size:21px}
+dialog h3{margin:0 0 10px;font-size:21px}
 #when{width:100%;min-height:50px;border:1px solid var(--soft);border-radius:12px;padding:0 12px;background:transparent;-webkit-appearance:none;appearance:none}
 #err{color:var(--act);margin:8px 0 0;font-size:15px}
 .acts{display:flex;justify-content:space-between;margin-top:16px}
@@ -73,8 +85,10 @@ dialog h3{margin:0 0 14px;font-size:21px}
 <small style="padding:0 4px">Your log is stored only on this phone. Deleting the app deletes it, so send yourself a copy now and then.</small>
 </main>
 <div id="toast" role="status" hidden><span id="msg"></span><button id="undo">Undo</button></div>
-<dialog id="dlg"><form id="form"><h3 id="dt"></h3>
+<dialog id="dlg"><form id="form"><h3 id="dt" tabindex="-1" autofocus></h3><small id="hint">Already saved. Notes are optional.</small>
 <input type="datetime-local" id="when" aria-label="Date and time" required><p id="err" role="alert" hidden></p>
+<fieldset><legend>What was going on?</legend><div id="tags"></div></fieldset>
+<input id="note" maxlength="300" placeholder="Anything else (optional)" aria-label="Other notes" autocomplete="off">
 <div class="acts"><button type="button" class="link" id="del">Delete</button><button type="button" class="link" id="cancel">Cancel</button><button id="save">Save</button></div></form></dialog>
 <section id="install" hidden>
 <img src="icon-180.png" alt="">
@@ -92,59 +106,80 @@ const local=d=>`${day(d)}T${p(d.getHours())}:${p(d.getMinutes())}`;
 const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
 const back=n=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-n);return d};
 const name=d=>day(d)===day(new Date())?'Today':day(d)===day(back(1))?'Yesterday':d.toLocaleDateString([],{weekday:'long',month:'short',day:'numeric',...(d.getFullYear()!==new Date().getFullYear()&&{year:'numeric'})});
-// Log entries are millisecond timestamps, newest first.
-const load=()=>{try{const v=JSON.parse(localStorage.getItem(KEY)||'[]');return Array.isArray(v)?v.filter(Number.isFinite):[]}catch{return[]}};
-let log=load(),editing=null,prev=null,timer,lastTap=0;
+const TAGS=['Spicy food','Warm clothing','Exercising','Sleeping','Hot weather outdoors','Hot food'];
+// Entries are {t: ms timestamp, tags: [names], note: text}, newest first. The first version saved bare timestamps.
+const entry=v=>Number.isFinite(v)?{t:v,tags:[],note:''}:v&&Number.isFinite(v.t)?{t:v.t,tags:Array.isArray(v.tags)?v.tags:[],note:String(v.note||'')}:null;
+const about=x=>[...x.tags,x.note].filter(Boolean).join(', ');
+const load=()=>{try{const v=JSON.parse(localStorage.getItem(KEY)||'[]');return Array.isArray(v)?v.map(entry).filter(Boolean):[]}catch{return[]}};
+let log=load(),editing=null,fresh=false,prev=null,timer,lastTap=0;
 
 function toast(text,undo){$('msg').textContent=text;$('undo').hidden=!undo;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,undo?8000:5000)}
 function commit(next,text,undo=true){
-  const old=log;next=[...next].sort((a,b)=>b-a);
-  try{localStorage.setItem(KEY,JSON.stringify(next))}catch{toast("Couldn't save. Phone storage may be full.");return}
-  log=next;prev=undo?old:null;render();toast(text,undo);
+  const old=log;next=[...next].sort((a,b)=>b.t-a.t);
+  try{localStorage.setItem(KEY,JSON.stringify(next))}catch{toast("Couldn't save. Phone storage may be full.");return false}
+  log=next;prev=undo?old:null;render();if(text)toast(text,undo);return true;
 }
 function render(){
   const t=day(new Date()),w=+back(6);
-  $('today').textContent=log.filter(x=>day(new Date(x))===t).length;
-  $('week').textContent=log.filter(x=>x>=w).length;
-  $('last').textContent=log.length?`Last one: ${name(new Date(log[0]))}, ${clock(log[0])}`:'Ready when you are';
+  $('today').textContent=log.filter(x=>day(new Date(x.t))===t).length;
+  $('week').textContent=log.filter(x=>x.t>=w).length;
+  $('last').textContent=log.length?`Last one: ${name(new Date(log[0].t))}, ${clock(log[0].t)}`:'Ready when you are';
   $('empty').hidden=!!log.length;$('share').hidden=!log.length;
   const groups=new Map();
-  for(const x of log){const k=day(new Date(x));groups.has(k)?groups.get(k).push(x):groups.set(k,[x])}
+  for(const x of log){const k=day(new Date(x.t));groups.has(k)?groups.get(k).push(x):groups.set(k,[x])}
   $('list').replaceChildren(...[...groups.values()].flatMap(g=>{
     const h=document.createElement('h2'),n=document.createElement('span');
-    h.textContent=name(new Date(g[0]));n.textContent=g.length;h.append(n);
-    return[h,...g.map(x=>{const b=document.createElement('button'),e=document.createElement('span');b.className='row';b.textContent=clock(x);e.textContent='Edit';b.append(e);b.onclick=()=>open(x);return b})]}));
+    h.textContent=name(new Date(g[0].t));n.textContent=g.length;h.append(n);
+    return[h,...g.map(x=>{const b=document.createElement('button'),e=document.createElement('span');b.className='row';const l=document.createElement('div');l.textContent=clock(x.t);if(about(x)){const m=document.createElement('small');m.textContent=about(x);l.append(m)}e.textContent='Edit';b.append(l,e);b.onclick=()=>open(x);return b})]}));
 }
-function record(){const n=Date.now();commit([n,...log],`Logged at ${clock(n)}`)}
+// The entry is saved first, then the notes sheet opens; each note saves as it is picked.
+function record(){const x={t:Date.now(),tags:[],note:''};if(commit([x,...log],'',false)){$('toast').hidden=true;open(x,true)}}
 $('log').onclick=()=>{const n=Date.now();if(n-lastTap<2000)return;lastTap=n;record()};
 $('undo').onclick=()=>{if(prev)commit(prev,'Undone',false)};
-function open(x){editing=x;$('dt').textContent=x===null?'Add a missed hot flash':'Change the time';$('when').value=local(new Date(x??Date.now()));$('del').hidden=x===null;$('err').hidden=true;$('dlg').showModal()}
+$('tags').innerHTML=TAGS.map((t,i)=>`<label><input type="checkbox" id="tag${i}" value="${t}">${t}</label>`).join('');
+const boxes=[...document.querySelectorAll('#tags input')];
+// Tags no longer on the list are kept on entries that have them.
+const notes=()=>({tags:[...boxes.filter(b=>b.checked).map(b=>b.value),...(editing?.tags||[]).filter(t=>!TAGS.includes(t))],note:$('note').value.trim()});
+function open(x,isNew=false){
+  editing=x;fresh=isNew;
+  $('dt').textContent=isNew?`Logged at ${clock(x.t)}`:x?'Edit hot flash':'Add a missed hot flash';
+  $('hint').hidden=!isNew;$('when').hidden=isNew;$('when').value=local(new Date(x?x.t:Date.now()));
+  for(const b of boxes)b.checked=!!x&&x.tags.includes(b.value);
+  $('note').value=x?x.note:'';
+  $('del').hidden=!x;$('del').textContent=isNew?'Undo':'Delete';$('cancel').hidden=isNew;$('save').textContent=isNew?'Done':'Save';
+  $('err').hidden=true;$('dlg').showModal();$('dlg').scrollTop=0;
+  // A quick double tap on the big button must not land on a note.
+  if(isNew){$('form').inert=true;setTimeout(()=>{$('form').inert=false},400)}
+}
 $('add').onclick=()=>open(null);
 $('cancel').onclick=()=>$('dlg').close();
-const without=x=>{const i=log.indexOf(x);return log.filter((_,j)=>j!==i)};
-$('del').onclick=()=>{$('dlg').close();commit(without(editing),'Deleted')};
+const swap=x=>log.map(y=>y===editing?x:y);
+const keep=()=>{if(!fresh)return;const x={...editing,...notes()};if(commit(swap(x),'',false))editing=x};
+$('tags').onchange=keep;$('note').oninput=keep;
+$('del').onclick=()=>{$('dlg').close();commit(log.filter(y=>y!==editing),fresh?'Removed':'Deleted')};
 $('form').onsubmit=e=>{
-  e.preventDefault();const t=+new Date($('when').value);
+  e.preventDefault();
+  if(fresh){keep();$('dlg').close();return}
+  const same=editing&&$('when').value===local(new Date(editing.t)),t=same?editing.t:+new Date($('when').value);
   if(!Number.isFinite(t)||t>Date.now()){$('err').textContent=t>Date.now()?'That time is in the future.':'Pick a date and time.';$('err').hidden=false;return}
-  $('dlg').close();
-  if(editing===null)commit([t,...log],'Added');
-  else if($('when').value!==local(new Date(editing)))commit([t,...without(editing)],'Time changed');
+  const x={t,...notes()};$('dlg').close();
+  commit(editing?swap(x):[x,...log],editing?'Saved':'Added');
 };
 $('share').onclick=async()=>{
-  const csv='Date,Time\r\n'+[...log].reverse().map(x=>{const d=new Date(x);return`${day(d)},${p(d.getHours())}:${p(d.getMinutes())}`}).join('\r\n')+'\r\n';
+  const csv='\ufeffDate,Time,What was going on,Other notes\r\n'+[...log].reverse().map(x=>{const d=new Date(x.t),q=v=>`"${v.replace(/"/g,'""')}"`;return`${day(d)},${p(d.getHours())}:${p(d.getMinutes())},${q(x.tags.join('; '))},${q(x.note)}`}).join('\r\n')+'\r\n';
   const file=new File([csv],`hot-flash-log-${day(new Date())}.csv`,{type:'text/csv'});
   if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]})}catch(e){if(e.name!=='AbortError')toast("Couldn't open sharing. Try again.")}return}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9000);
 };
 try{$('auto').checked=localStorage.getItem(AUTO)==='1'}catch{}
 $('auto').onchange=()=>{try{localStorage.setItem(AUTO,$('auto').checked?'1':'0')}catch{}};
-const opened=()=>{if($('auto').checked&&$('install').hidden&&!$('dlg').open&&!(log[0]>Date.now()-3e5))record()};
+const opened=()=>{if($('auto').checked&&$('install').hidden&&!$('dlg').open&&!(log[0]?.t>Date.now()-3e5))record()};
 
 const ios=/iPhone|iPad|iPod/.test(navigator.userAgent),installed=navigator.standalone||matchMedia('(display-mode: standalone)').matches;
 $('install').hidden=!ios||installed;
 $('skip').onclick=()=>$('install').hidden=true;
 render();if(document.visibilityState==='visible')opened();
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){log=load();render();opened()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;if($('dlg').open&&fresh&&editing.t<Date.now()-3e5)$('dlg').close();if(!$('dlg').open)log=load();render();opened()});
 navigator.storage?.persist?.().catch(()=>{});
 navigator.serviceWorker?.register('sw.js').catch(()=>{});
 }
